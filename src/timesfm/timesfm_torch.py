@@ -45,7 +45,8 @@ class TimesFmTorch(timesfm_base.TimesFmBase):
     self._model = None
     self.num_cores = 1
     self.global_batch_size = self.per_core_batch_size
-    self._device = torch.device("cuda:0" if (
+    cuda_device = "cuda:0" if self.device == None else self.device
+    self._device = torch.device(cuda_device if (
         torch.cuda.is_available() and self.backend == "gpu") else "cpu")
     self._median_index = -1
 
@@ -76,6 +77,7 @@ class TimesFmTorch(timesfm_base.TimesFmBase):
       window_size: int | None = None,
       forecast_context_len: int | None = None,
       return_forecast_on_context: bool = False,
+      get_stacked_transformer: bool = False,
   ) -> tuple[np.ndarray, np.ndarray]:
     """Forecasts on a list of time series.
 
@@ -122,6 +124,8 @@ class TimesFmTorch(timesfm_base.TimesFmBase):
     with torch.no_grad():
       mean_outputs = []
       full_outputs = []
+      transformer_outputs = []
+      stats_outputs = []
       for i in range(input_ts.shape[0] // self.global_batch_size):
         t_input_ts = torch.Tensor(input_ts[i * self.global_batch_size:(i + 1) *
                                            self.global_batch_size]).to(
@@ -132,8 +136,23 @@ class TimesFmTorch(timesfm_base.TimesFmBase):
         t_inp_freq = torch.LongTensor(
             inp_freq[i * self.global_batch_size:(i + 1) *
                      self.global_batch_size, :]).to(self._device)
-
-        mean_output, full_output = self._model.decode(
+        if get_stacked_transformer:
+          (mean_output, full_output), (transformer_output, stats_output) = self._model.decode(
+              input_ts=t_input_ts,
+              paddings=t_input_padding,
+              freq=t_inp_freq,
+              horizon_len=self.horizon_len,
+              output_patch_len=self.output_patch_len,
+              # Returns forecasts on context for parity with the Jax version.
+              return_forecast_on_context=True,
+              get_stacked_transformer=get_stacked_transformer
+          )
+          # if not return_forecast_on_context:
+          #   transformer_output = transformer_output[:, :, self._horizon_start:]
+          transformer_outputs.append(transformer_output)
+          stats_outputs.append(torch.stack(stats_output, dim=1))
+        else:
+          mean_output, full_output = self._model.decode(
             input_ts=t_input_ts,
             paddings=t_input_padding,
             freq=t_inp_freq,
@@ -141,6 +160,7 @@ class TimesFmTorch(timesfm_base.TimesFmBase):
             output_patch_len=self.output_patch_len,
             # Returns forecasts on context for parity with the Jax version.
             return_forecast_on_context=True,
+            get_stacked_transformer=get_stacked_transformer
         )
         if not return_forecast_on_context:
           mean_output = mean_output[:, self._horizon_start:, ...]
@@ -156,13 +176,22 @@ class TimesFmTorch(timesfm_base.TimesFmBase):
 
     mean_outputs = np.concatenate(mean_outputs, axis=0)
     full_outputs = np.concatenate(full_outputs, axis=0)
+    
+    if get_stacked_transformer:
+      transformer_outputs = torch.cat(transformer_outputs, dim=0)
+      stats_outputs = torch.cat(stats_outputs, dim=0)
 
     if pmap_pad > 0:
       mean_outputs = mean_outputs[:-pmap_pad, ...]
       full_outputs = full_outputs[:-pmap_pad, ...]
+      if get_stacked_transformer:
+        stats_outputs = stats_outputs[:-pmap_pad, ...]
+        transformer_outputs = transformer_outputs[:-pmap_pad, ...]
 
     if window_size is not None:
       mean_outputs = mean_outputs[0::2, ...] + mean_outputs[1::2, ...]
       full_outputs = full_outputs[0::2, ...] + full_outputs[1::2, ...]
 
+    if get_stacked_transformer:
+      return mean_outputs, full_outputs, (transformer_outputs, stats_outputs)
     return mean_outputs, full_outputs

@@ -710,7 +710,8 @@ class PatchedTimeSeriesDecoder(nn.Module):
       input_ts: torch.Tensor,
       input_padding: torch.LongTensor,
       freq: torch.Tensor,
-  ) -> torch.Tensor:
+      get_stacked_transformer: bool = False
+  ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     num_outputs = len(self.config.quantiles) + 1
     model_input, patched_padding, stats, _ = self._preprocess_input(
         input_ts=input_ts,
@@ -721,6 +722,8 @@ class PatchedTimeSeriesDecoder(nn.Module):
     model_output = self.stacked_transformer(model_input, patched_padding)
 
     output_ts = self._postprocess_output(model_output, num_outputs, stats)
+    if get_stacked_transformer:
+      return output_ts, (model_output.detach().cpu(), stats)
     return output_ts
 
   def decode(
@@ -732,6 +735,7 @@ class PatchedTimeSeriesDecoder(nn.Module):
       output_patch_len: int | None = None,
       max_len: int | None = None,
       return_forecast_on_context: bool = False,
+      get_stacked_transformer: bool = False
   ) -> tuple[torch.Tensor, torch.Tensor]:
     """Auto-regressive decoding without caching.
 
@@ -771,7 +775,9 @@ class PatchedTimeSeriesDecoder(nn.Module):
       current_padding = paddings[:, 0:final_out.shape[1]]
       input_ts = final_out[:, -max_len:]
       input_padding = current_padding[:, -max_len:]
-      fprop_outputs = self(input_ts, input_padding, freq)
+      fprop_outputs = self(input_ts, input_padding, freq, get_stacked_transformer)
+      if get_stacked_transformer:
+        fprop_outputs, transformer_outputs = fprop_outputs
       if return_forecast_on_context and step_index == 0:
         # For the first decodings step, collect the model forecast on the
         # context except the unavailable first input batch forecast.
@@ -797,5 +803,6 @@ class PatchedTimeSeriesDecoder(nn.Module):
       # `full_outputs` indexing starts at the forecast horizon.
       full_outputs = torch.concatenate(full_outputs, axis=1)[:,
                                                              0:horizon_len, :]
-
+    if get_stacked_transformer:
+      return (full_outputs[:, :, 0], full_outputs), transformer_outputs
     return (full_outputs[:, :, 0], full_outputs)

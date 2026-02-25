@@ -176,6 +176,7 @@ class TimesFmHparams:
   backend: Literal["cpu", "gpu", "tpu"] = "cpu"
   quantiles: Sequence[float] | None = DEFAULT_QUANTILES
   use_positional_embedding: bool = True
+  device: str | None = None
   # Hparams beyond the model.
   point_forecast_mode: Literal["mean", "median"] = "median"
 
@@ -240,6 +241,7 @@ class TimesFmBase:
     self.quantiles = hparams.quantiles
     self.num_heads = hparams.num_heads
     self.use_pos_emb = hparams.use_positional_embedding
+    self.device = hparams.device
 
     # Rewrite these values in __post_init__ for SPMD.
     self.num_cores = 1
@@ -318,6 +320,7 @@ class TimesFmBase:
       window_size: int | None = None,
       forecast_context_len: int | None = None,
       return_forecast_on_context: bool = False,
+      get_stacked_transformer: bool = False
   ) -> tuple[np.ndarray, np.ndarray]:
     """Forecasts on a list of time series.
 
@@ -352,6 +355,7 @@ class TimesFmBase:
       forecast_context_len: int | None = None,
       return_forecast_on_context: bool = False,
       normalize: bool = False,
+      get_stacked_transformer: bool = False
   ) -> tuple[np.ndarray, np.ndarray]:
     """Forecasts on a list of time series.
 
@@ -392,13 +396,24 @@ class TimesFmBase:
     inputs = tmp_inputs
     if normalize:
       inputs, stats = _normalize(inputs)
-    mean_forecast, quantile_forecast = self._forecast(
-        inputs,
-        freq,
-        window_size,
-        forecast_context_len,
-        return_forecast_on_context,
-    )
+    if get_stacked_transformer:
+      mean_forecast, quantile_forecast, transformer_outputs = self._forecast(
+          inputs,
+          freq,
+          window_size,
+          forecast_context_len,
+          return_forecast_on_context,
+          get_stacked_transformer=get_stacked_transformer
+      )
+    else:
+      mean_forecast, quantile_forecast = self._forecast(
+          inputs,
+          freq,
+          window_size,
+          forecast_context_len,
+          return_forecast_on_context,
+      )
+      
     if stats is not None:
       stats = np.array(stats)
       mu = stats[:, 0]
@@ -407,6 +422,8 @@ class TimesFmBase:
       quantile_forecast = (quantile_forecast * sigma[:, None, None] +
                            mu[:, None, None])
     if self.hparams.point_forecast_mode == "mean":
+      if get_stacked_transformer:
+        return mean_forecast, quantile_forecast, transformer_outputs
       return mean_forecast, quantile_forecast
     elif self.hparams.point_forecast_mode == "median":
       if self._median_index == -1:
@@ -417,6 +434,8 @@ class TimesFmBase:
         if self._median_index == -1:
           raise ValueError("Median (0.5) is not found in the model quantiles:"
                            f" {self.quantiles}. Please check the hparams.")
+      if get_stacked_transformer:
+        return quantile_forecast[:, :, 1 + self._median_index], quantile_forecast, transformer_outputs
       return (
           quantile_forecast[:, :, 1 + self._median_index],
           quantile_forecast,
