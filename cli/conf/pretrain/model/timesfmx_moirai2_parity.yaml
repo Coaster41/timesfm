@@ -1,0 +1,58 @@
+# TimesFMX under the Moirai2-paper normalization + masking recipe, so the
+# architecture families can be compared apples-to-apples. Differs from
+# timesfmx_small only in the normalization / objective / masking levers:
+#   norm_mode        revin_causal -> context_std (one loc/scale per row)
+#   scale_prefix_ratio null       -> 0.3  (instance-norm stats from first 30%)
+#   loss_positions   all          -> prediction (train only the masked suffix)
+#   masking          0.5 iid patch masking via cpm_pred_c_mask_max=1 + p_fixed=0.5
+#   zscore filter    on (FIX E)
+_target_: timesfm.pretrain.TimesFMXPretrain
+module_kwargs:
+  _target_: builtins.dict
+  patch_size: 32
+  num_predict_token: 4
+  max_seq_len: 128
+  d_model: 384
+  d_ff: 1024
+  num_layers: 6
+  num_heads: 8
+  quantile_levels: ${as_tuple:[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]}
+  predict_mean: true
+  causal: true
+  mask_inputs: false
+  predict_next: true
+  norm_mode: context_std
+  train_scale_full_observed: false
+  scale_prefix_ratio: 0.3         # FIX D: stats from first 30% of the timeline
+  min_scale: 1.0e-5
+min_patches: 2
+max_dim: 1
+min_mask_ratio: 0
+max_mask_ratio: 0
+cpm_pred_c_mask_max: 1            # FIX C: chunk size 1 -> iid per-patch masking
+cpm_pred_p_mask_max: 0.5         # unused when p_fixed set; kept for val fallback
+cpm_pred_p_fixed: 0.5            # FIX C: fixed 50% iid coverage, bypasses U(0,p)
+cpm_c_mask_max: 4
+cpm_p_mask_max: 0
+zscore_filter_prefix_ratio: 0.3  # FIX E
+zscore_filter_threshold: 6.0
+zscore_filter_max_frac_exceed: 0.01
+val_min_mask_ratio: 0.3
+val_max_mask_ratio: 0.3
+val_cpm_pred_c_mask_max: 4
+val_cpm_pred_p_mask_max: 0
+val_cpm_pred_p_fixed: 0          # honest deterministic MaskedPrediction split
+val_cpm_c_mask_max: 4
+val_cpm_p_mask_max: 0
+loss_func:
+  _target_: timesfm.pretrain.loss.QuantileMTPLoss
+  shift: true
+  loss_positions: prediction     # Moirai2-style: only the masked suffix trains
+val_metric: null
+lr: 1.0e-3
+weight_decay: 1.0e-1
+beta1: 0.9
+beta2: 0.98
+num_training_steps: ${mul:${trainer.max_epochs},${train_dataloader.num_batches_per_epoch}}
+num_warmup_steps: 10_000
+log_on_step: true

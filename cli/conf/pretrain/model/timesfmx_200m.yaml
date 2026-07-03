@@ -1,0 +1,43 @@
+# Full TimesFM-2.5-200M dims (1280/1280/20/16). Key-compatible with
+# google/timesfm-2.5-200m-pytorch for warm-start (see tests/test_timesfmx_parity.py).
+_target_: timesfm.pretrain.TimesFMXPretrain
+module_kwargs:
+  _target_: builtins.dict
+  patch_size: 32
+  num_predict_token: 4          # output_patch_len 128
+  max_seq_len: 512
+  d_model: 1280
+  d_ff: 1280
+  num_layers: 20
+  num_heads: 16
+  quantile_levels: ${as_tuple:[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]}
+  predict_mean: true
+  causal: true
+  mask_inputs: false
+  predict_next: true
+  norm_mode: revin_causal
+  train_scale_full_observed: false
+  scale_prefix_ratio: null
+  min_scale: 1.0e-5
+min_patches: 2
+max_dim: 1
+min_mask_ratio: 0.15
+max_mask_ratio: 0.5
+cpm_pred_c_mask_max: 1
+cpm_pred_p_mask_max: 0.0
+cpm_c_mask_max: 4
+cpm_p_mask_max: 0.0
+loss_func:
+  _target_: timesfm.pretrain.loss.QuantileMTPLoss
+  shift: true
+  loss_positions: all
+val_metric: null
+val_min_mask_ratio: 0.3
+val_max_mask_ratio: 0.3
+lr: 5.0e-4
+weight_decay: 1.0e-1
+beta1: 0.9
+beta2: 0.98
+num_training_steps: ${mul:${trainer.max_epochs},${train_dataloader.num_batches_per_epoch}}
+num_warmup_steps: 10_000
+log_on_step: true

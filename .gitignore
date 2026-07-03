@@ -9,3 +9,8 @@ results/
 uv.lock
 development_setup.md
 debug.log
+
+# TimesFMX training artifacts / local env
+.env
+outputs/
+slurm/logs/

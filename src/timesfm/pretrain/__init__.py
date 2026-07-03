@@ -14,9 +14,15 @@
 
 """Trainable TimesFMX: TimesFM backbone with MoiraiX behavioral levers."""
 
+from .lightning import TimesFMXPretrain
+from .loss import NMAEMetric, QuantileMTPLoss
 from .module import TimesFMXModule
 
-__all__ = ["TimesFMXModule"]
-# extended in later PRs:
-# from .lightning import TimesFMXPretrain
+__all__ = [
+  "TimesFMXModule",
+  "TimesFMXPretrain",
+  "QuantileMTPLoss",
+  "NMAEMetric",
+]
+# extended in PR 4:
 # from .forecast import TimesFMXForecast
