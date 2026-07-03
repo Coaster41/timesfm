@@ -15,26 +15,61 @@ to its TimesFM equivalent.
 
 ## Environment Setup
 
-Note - env setup is not yet confirmed timesfm has already been pip installed (not from source or editable) so it may need to be uninstalled first before an editable timesfm one is setup. Also reuse /srv/disk00/ctadler/uni2ts/venv/bin/python virtual environment. There may be some pip version issues that can be ignored. Once python environment has been setup update this file.
+**Confirmed setup (verified 2026-07-03 — this is what actually works; do NOT create a new venv).**
 
+The **shared uni2ts venv is reused**: `/srv/disk00/ctadler/uni2ts/venv/bin/python` is the
+interpreter on PATH. Both `uni2ts` and this `timesfm` fork are installed **editable** in it, so
+source edits in either repo take effect immediately.
 
-This setup may be incorrect:  
+If starting from a clean checkout / the env is broken, reproduce it with:
 ```shell
-# uv-based (upstream convention)
-uv venv && source .venv/bin/activate
-uv pip install -e .[torch]
-# For the training pipeline (data builders, loss/scheduler, Lightning, Hydra):
-uv pip install -e '/srv/disk00/ctadler/uni2ts[dev]'
-touch .env   # LOTSA_V1_PATH, CUSTOM_DATA_PATH as in uni2ts (data configs read these)
+# use the uni2ts venv, NOT a fresh uv/.venv
+. /srv/disk00/ctadler/uni2ts/venv/bin/activate
+
+# upstream ships a non-editable `timesfm` (v2.0.0) into site-packages; replace it
+# with an editable install of THIS repo (--no-deps avoids re-resolving the big dep set):
+pip install -e . --no-deps          # run from /srv/disk00/ctadler/timesfm
+# sanity: this must resolve to the repo, not site-packages:
+python -c "import timesfm.torch.transformer as t; print(t.__file__)"
+
+# uni2ts is already editable in this venv; if not:
+# pip install -e '/srv/disk00/ctadler/uni2ts[dev]'
+
+pip install ruff                    # repo lint/format tool (2-space, 88 col)
 ```
+
+**`.env`** (gitignored) lives at the repo root, copied from `/srv/disk00/ctadler/uni2ts/.env`.
+The pretrain data/val_data configs are symlinked from uni2ts and read these vars:
+```
+GIFT_EVAL_PRETRAIN_PATH=/srv/disk00/ctadler/uni2ts/datasets/giftevalpretrain
+LOTSA_V1_PATH=/srv/disk00/ctadler/uni2ts/datasets/giftevalpretrain
+GIFT_EVAL_TEST_PATH=/srv/disk00/ctadler/uni2ts/datasets/giftevaltest
+```
+
+The training pipeline (module/loss/lightning/forecast/CLI/configs) is implemented under
+`src/timesfm/pretrain/` and `cli/`. Progress + remaining work: see
+`.claude/HANDOFF_TIMESFMX_PROGRESS.md` (PRs 1–4 done, PRs 5–6 remain).
 
 ## Commands
 
 **Run tests:**
 ```shell
-pytest tests/                      # TimesFM 2.5 tests (torch layers, configs, model loading)
-pytest tests/test_torch_layers.py  # single file
-pytest v1/tests/                   # archived v1/v2 tests (usually not needed)
+# The flax test (test_model_loading.py) needs `einshape`, which is not installed and
+# is intentionally out of scope (flax stack is untouched). Exclude it:
+pytest tests/ --ignore=tests/test_model_loading.py   # 87 pass (incl. TimesFMX PRs 1–4)
+pytest tests/test_torch_layers.py                    # single file
+```
+
+**Train TimesFMX (smoke, one GPU, offline wandb):**
+```shell
+WANDB_MODE=offline PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+python -u -m cli.train -cp conf/pretrain run_name=smoke model=timesfmx_small \
+  data=gift_eval_pretrain_moirai2 val_data=gift_eval_test \
+  trainer.max_epochs=1 train_dataloader.num_batches_per_epoch=30 \
+  model.num_warmup_steps=5 trainer.devices=[7] \
+  train_dataloader.batch_size=64 val_dataloader.batch_size=64
+# NB: num_warmup_steps must be <= max_epochs*num_batches_per_epoch (override for smokes).
+# model configs: timesfmx_small | timesfmx_moirai2_parity | timesfmx_200m.
 ```
 
 **Format/lint** (2-space indent, 88-col — see `[tool.ruff]` in pyproject.toml; do NOT use black defaults here):
@@ -133,5 +168,9 @@ point, quantiles = model.forecast(horizon=12, inputs=[np.sin(np.linspace(0, 20, 
   `config.json`); keep new module state-dict keys backward-compatible with the released
   google checkpoint when flags are at their TimesFM-2.5 defaults (same trick as
   MoiraiX's conditional `mask_encoding`).
-- Training code being added by the handoff lives in `src/timesfm/pretrain/` (new), Hydra CLI in
-  `cli/`, configs in `cli/conf/`, SLURM scripts in `slurm/scripts/` — mirroring uni2ts layout.
+- The TimesFMX training code lives in `src/timesfm/pretrain/` (`module.py`, `loss.py`,
+  `lightning.py`, `forecast.py`, `distributions.py`, `data.py`), Hydra CLI in `cli/`, configs
+  in `cli/conf/pretrain/`, SLURM scripts in `slurm/scripts/` — mirroring the uni2ts layout.
+  Univariate training uses `data.ResilientDataset` to survive short-series draws on the mixed
+  corpus. PRs 1–4 are done; PRs 5 (GIFT-Eval) and 6 (parity/warm-start) remain — see
+  `.claude/HANDOFF_TIMESFMX_PROGRESS.md`.
