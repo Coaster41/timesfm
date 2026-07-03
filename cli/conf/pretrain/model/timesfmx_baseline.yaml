@@ -1,0 +1,47 @@
+# ~30M TimesFMX baseline (d_model=512, d_ff=1536, 11 layers, 8 heads = 30.76M).
+# Same TimesFM-native recipe as timesfmx_small (causal next-token decoder, per-patch
+# revin normalization, multi-token objective, loss on every position); the ONLY change
+# vs small is the backbone size (384/1024/6 -> 512/1536/11) and a longer max_seq_len.
+# This is the "default-like" from-scratch baseline for the architecture comparison.
+_target_: timesfm.pretrain.TimesFMXPretrain
+module_kwargs:
+  _target_: builtins.dict
+  patch_size: 32
+  num_predict_token: 4          # output_patch_len 128
+  max_seq_len: 512              # 512 patches = 16384 steps; fits eval context 4000
+  d_model: 512
+  d_ff: 1536
+  num_layers: 11                # -> 30.76M params
+  num_heads: 8                  # head_dim 64
+  quantile_levels: ${as_tuple:[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]}
+  predict_mean: true
+  causal: true                  # causal decoder
+  mask_inputs: false            # GPT-style: pass scaled values through (no mask token)
+  predict_next: true            # next-token (AR) objective
+  norm_mode: revin_causal       # per-patch reversible instance norm (TimesFM-native)
+  train_scale_full_observed: false
+  scale_prefix_ratio: null
+  min_scale: 1.0e-5
+min_patches: 2
+max_dim: 1                      # univariate
+min_mask_ratio: 0.15
+max_mask_ratio: 0.5
+cpm_pred_c_mask_max: 1
+cpm_pred_p_mask_max: 0.0
+cpm_c_mask_max: 4
+cpm_p_mask_max: 0.0
+loss_func:
+  _target_: timesfm.pretrain.loss.QuantileMTPLoss
+  shift: true                   # must agree with predict_next=true
+  loss_positions: all           # TimesFM-style: every position trains
+val_metric: null                # NMAEMetric wired internally
+val_min_mask_ratio: 0.3
+val_max_mask_ratio: 0.3
+lr: 5.0e-4                      # between small (1e-3) and 200m (5e-4); knob to tune
+loss_scale: 50.0                # backprop-loss multiplier (logged loss stays raw)
+weight_decay: 1.0e-1
+beta1: 0.9
+beta2: 0.98
+num_training_steps: ${mul:${trainer.max_epochs},${train_dataloader.num_batches_per_epoch}}
+num_warmup_steps: 10_000
+log_on_step: true

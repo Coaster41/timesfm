@@ -194,3 +194,77 @@ def test_no_nan_on_all_pad_row():
     sample_id=torch.zeros(1, 4, dtype=torch.long),  # all pad
   )
   assert torch.isfinite(out)
+
+
+def _pretrain_and_batch(loss_scale):
+  """A tiny TimesFMXPretrain plus a synthetic packed batch it can forward."""
+  from timesfm.pretrain import TimesFMXModule, TimesFMXPretrain
+
+  torch.manual_seed(0)
+  module = TimesFMXModule(
+    patch_size=4,
+    num_predict_token=2,
+    max_seq_len=64,
+    d_model=32,
+    d_ff=32,
+    num_layers=2,
+    num_heads=4,
+    norm_mode="revin_causal",
+    causal=True,
+    mask_inputs=False,
+    predict_next=True,
+  )
+  model = TimesFMXPretrain(
+    module=module,
+    min_patches=2,
+    min_mask_ratio=0.15,
+    max_mask_ratio=0.5,
+    max_dim=1,
+    num_training_steps=10,
+    num_warmup_steps=1,
+    loss_func=QuantileMTPLoss(shift=True, loss_positions="all"),
+    loss_scale=loss_scale,
+  )
+  model.log = lambda *a, **k: None  # detach from any Trainer for a unit call
+  B, S, p = 2, 6, 4
+  batch = dict(
+    target=torch.randn(B, S, p),
+    observed_mask=torch.ones(B, S, p, dtype=torch.bool),
+    sample_id=torch.ones(B, S, dtype=torch.long),
+    time_id=torch.arange(S)[None].repeat(B, 1),
+    variate_id=torch.zeros(B, S, dtype=torch.long),
+    prediction_mask=torch.zeros(B, S, dtype=torch.bool),
+  )
+  batch["prediction_mask"][:, -2:] = True
+  return model, batch
+
+
+def test_loss_scale_default_is_50():
+  import inspect
+
+  from timesfm.pretrain import TimesFMXPretrain
+
+  assert inspect.signature(TimesFMXPretrain).parameters["loss_scale"].default == 50.0
+
+
+def test_loss_scale_multiplies_backprop_loss():
+  """training_step returns loss_func output * loss_scale."""
+  model, batch = _pretrain_and_batch(loss_scale=50.0)
+  with torch.no_grad():
+    preds, target, loc, scale = model(**batch)
+    raw = model.hparams.loss_func(
+      **model._loss_inputs(preds, target, loc, scale, batch)
+    )
+    scaled = model.training_step(batch, 0)
+  assert torch.isfinite(scaled)
+  torch.testing.assert_close(scaled, raw * 50.0)
+
+  # a different scale factor multiplies linearly, and the raw loss is unchanged.
+  model2, batch2 = _pretrain_and_batch(loss_scale=1.0)
+  with torch.no_grad():
+    unscaled = model2.training_step(batch2, 0)
+    preds2, target2, loc2, scale2 = model2(**batch2)
+    raw2 = model2.hparams.loss_func(
+      **model2._loss_inputs(preds2, target2, loc2, scale2, batch2)
+    )
+  torch.testing.assert_close(unscaled, raw2)
