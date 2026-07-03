@@ -34,8 +34,14 @@ def make_attn_mask(
   num_all_masked_kv: torch.Tensor,
   query_index_offset: torch.Tensor | None = None,
   kv_length: int = 0,
+  causal: bool = True,
 ) -> torch.Tensor:
-  """Makes attention mask."""
+  """Makes attention mask.
+
+  ``causal`` (default True) keeps every existing caller identical. Passing
+  ``causal=False`` drops the lower-triangular constraint, leaving only the
+  leading-masked-kv exclusion — used by bidirectional TimesFMX models.
+  """
   if kv_length == 0:
     kv_length = query_length
 
@@ -47,10 +53,10 @@ def make_attn_mask(
   kv_index = torch.arange(kv_length, device=num_all_masked_kv.device)[
     None, None, None, :
   ]
-  return torch.logical_and(
-    q_index >= kv_index,
-    kv_index >= num_all_masked_kv[:, None, None, None],
-  )
+  cond = kv_index >= num_all_masked_kv[:, None, None, None]
+  if causal:
+    cond = torch.logical_and(q_index >= kv_index, cond)
+  return cond
 
 
 class RotaryPositionalEmbedding(nn.Module):
@@ -227,7 +233,17 @@ class MultiHeadAttention(nn.Module):
     *,
     decode_cache: DecodeCache | None = None,
     patch_mask: torch.Tensor | None = None,
+    attn_mask: torch.Tensor | None = None,
+    positions: torch.Tensor | None = None,
   ) -> tuple[torch.Tensor, DecodeCache | None]:
+    """Multi-head attention.
+
+    ``attn_mask`` (optional, (B, 1, S, S) boolean, True = keep) is used
+    verbatim when provided, bypassing the internal ``make_attn_mask``. This is
+    how TimesFMX supplies causal-vs-bidirectional and pad masks in one tensor.
+    ``positions`` (optional, (B, S) int) overrides the RoPE positions; TimesFMX
+    passes ``time_id`` so real tokens always start at position 0.
+    """
     b, n_patches, _ = inputs_q.shape
     if patch_mask is None:
       patch_mask = torch.zeros(b, n_patches, dtype=torch.bool, device=inputs_q.device)
@@ -253,13 +269,14 @@ class MultiHeadAttention(nn.Module):
       next_index = decode_cache.next_index.clone()
 
     if self.use_rotary_position_embeddings:
-      position = (
-        torch.arange(n_patches, device=inputs_q.device)[None, :]
-        + next_index[:, None]
-        - num_masked[:, None]
-      )
-      query = self.rotary_position_embedding(query, position)
-      key = self.rotary_position_embedding(key, position)
+      if positions is None:
+        positions = (
+          torch.arange(n_patches, device=inputs_q.device)[None, :]
+          + next_index[:, None]
+          - num_masked[:, None]
+        )
+      query = self.rotary_position_embedding(query, positions)
+      key = self.rotary_position_embedding(key, positions)
 
     query = self.query_ln(query)
     key = self.key_ln(key)
@@ -283,14 +300,16 @@ class MultiHeadAttention(nn.Module):
       value = decode_cache.value
       decode_cache.next_index += n_patches
       decode_cache.num_masked = num_masked
-      attn_mask = make_attn_mask(
-        query_length=n_patches,
-        num_all_masked_kv=num_masked,
-        query_index_offset=next_index,
-        kv_length=decode_cache_size,
-      )
+      if attn_mask is None:
+        attn_mask = make_attn_mask(
+          query_length=n_patches,
+          num_all_masked_kv=num_masked,
+          query_index_offset=next_index,
+          kv_length=decode_cache_size,
+        )
     else:
-      attn_mask = make_attn_mask(query_length=n_patches, num_all_masked_kv=num_masked)
+      if attn_mask is None:
+        attn_mask = make_attn_mask(query_length=n_patches, num_all_masked_kv=num_masked)
 
     x = self.attention_fn(
       query,
@@ -356,11 +375,15 @@ class Transformer(nn.Module):
     input_embeddings: torch.Tensor,
     patch_mask: torch.Tensor,
     decode_cache: DecodeCache | None = None,
+    attn_mask: torch.Tensor | None = None,
+    positions: torch.Tensor | None = None,
   ) -> tuple[torch.Tensor, DecodeCache | None]:
     attn_output, decode_cache = self.attn(
       inputs_q=self.pre_attn_ln(input_embeddings),
       decode_cache=decode_cache,
       patch_mask=patch_mask,
+      attn_mask=attn_mask,
+      positions=positions,
     )
     attn_output = self.post_attn_ln(attn_output) + input_embeddings
     output_embeddings = (
