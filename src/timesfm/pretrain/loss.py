@@ -34,6 +34,8 @@ forecasts (the last context position predicting the first prediction patch)
 in the loss, which is what MoiraiX trains on.
 """
 
+from typing import Optional
+
 import torch
 from torch import nn
 
@@ -52,6 +54,13 @@ class QuantileMTPLoss(nn.Module):
           window contribute (Moirai2-style); "all" -> every valid target patch
           contributes (TimesFM/GPT-style).
   mean_head: "mae" | "mse" | None - loss on head index 0 when predict_mean.
+  loss_clamp: cap each position's loss at this value before the masked mean
+          (None disables). Bounds the reported loss and neutralizes the
+          flat-patch spikes that per-patch revin + small min_scale produce
+          (a near-constant patch -> tiny scale -> huge normalized target ->
+          O(1e3-1e5) pinball at that one position). Clamping per-position
+          (not the batch scalar) keeps full gradient on the normal positions
+          while zeroing only the saturated outliers.
   """
 
   def __init__(
@@ -62,16 +71,19 @@ class QuantileMTPLoss(nn.Module):
     loss_positions="prediction",
     mean_head="mae",
     mean_head_weight=1.0,
+    loss_clamp: Optional[float] = 50.0,
   ):
     super().__init__()
     assert loss_positions in ("prediction", "all")
     assert mean_head in ("mae", "mse", None)
+    assert loss_clamp is None or loss_clamp > 0
     self.quantile_levels = tuple(quantile_levels)
     self.predict_mean = predict_mean
     self.shift = shift
     self.loss_positions = loss_positions
     self.mean_head = mean_head
     self.mean_head_weight = mean_head_weight
+    self.loss_clamp = loss_clamp
 
   def forward(
     self, pred, target, loc, scale, prediction_mask, observed_mask, sample_id, **_
@@ -133,6 +145,9 @@ class QuantileMTPLoss(nn.Module):
       merr = win - pred[..., 0]
       mloss = merr.abs() if self.mean_head == "mae" else merr.pow(2)
       loss = loss + self.mean_head_weight * mloss
+
+    if self.loss_clamp is not None:
+      loss = loss.clamp(max=self.loss_clamp)
 
     total = (loss * mask).sum()
     denom = mask.sum().clamp(min=1.0)

@@ -34,11 +34,11 @@ loss_func:
   _target_: timesfm.pretrain.loss.QuantileMTPLoss
   shift: true                   # must agree with predict_next=true
   loss_positions: all           # TimesFM-style: every position trains
+  loss_clamp: 50.0              # cap per-position loss (flat-patch spike guard)
 val_metric: null                # NMAEMetric wired internally
 val_min_mask_ratio: 0.3
 val_max_mask_ratio: 0.3
 lr: 5.0e-4                      # between small (1e-3) and 200m (5e-4); knob to tune
-loss_scale: 50.0                # backprop-loss multiplier (logged loss stays raw)
 weight_decay: 1.0e-1
 beta1: 0.9
 beta2: 0.98

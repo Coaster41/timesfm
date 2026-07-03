@@ -196,75 +196,59 @@ def test_no_nan_on_all_pad_row():
   assert torch.isfinite(out)
 
 
-def _pretrain_and_batch(loss_scale):
-  """A tiny TimesFMXPretrain plus a synthetic packed batch it can forward."""
-  from timesfm.pretrain import TimesFMXModule, TimesFMXPretrain
-
-  torch.manual_seed(0)
-  module = TimesFMXModule(
-    patch_size=4,
-    num_predict_token=2,
-    max_seq_len=64,
-    d_model=32,
-    d_ff=32,
-    num_layers=2,
-    num_heads=4,
-    norm_mode="revin_causal",
-    causal=True,
-    mask_inputs=False,
-    predict_next=True,
-  )
-  model = TimesFMXPretrain(
-    module=module,
-    min_patches=2,
-    min_mask_ratio=0.15,
-    max_mask_ratio=0.5,
-    max_dim=1,
-    num_training_steps=10,
-    num_warmup_steps=1,
-    loss_func=QuantileMTPLoss(shift=True, loss_positions="all"),
-    loss_scale=loss_scale,
-  )
-  model.log = lambda *a, **k: None  # detach from any Trainer for a unit call
-  B, S, p = 2, 6, 4
-  batch = dict(
-    target=torch.randn(B, S, p),
-    observed_mask=torch.ones(B, S, p, dtype=torch.bool),
-    sample_id=torch.ones(B, S, dtype=torch.long),
-    time_id=torch.arange(S)[None].repeat(B, 1),
-    variate_id=torch.zeros(B, S, dtype=torch.long),
-    prediction_mask=torch.zeros(B, S, dtype=torch.bool),
-  )
-  batch["prediction_mask"][:, -2:] = True
-  return model, batch
-
-
-def test_loss_scale_default_is_50():
+def test_loss_clamp_default_is_50():
   import inspect
 
-  from timesfm.pretrain import TimesFMXPretrain
-
-  assert inspect.signature(TimesFMXPretrain).parameters["loss_scale"].default == 50.0
+  assert inspect.signature(QuantileMTPLoss).parameters["loss_clamp"].default == 50.0
 
 
-def test_loss_scale_multiplies_backprop_loss():
-  """training_step returns loss_func output * loss_scale."""
-  model, batch = _pretrain_and_batch(loss_scale=50.0)
-  with torch.no_grad():
-    preds, target, loc, scale = model(**batch)
-    raw = model.hparams.loss_func(
-      **model._loss_inputs(preds, target, loc, scale, batch)
-    )
-    scaled = model.training_step(batch, 0)
-  assert torch.isfinite(scaled)
-  torch.testing.assert_close(scaled, raw * 50.0)
+def test_loss_clamp_caps_spiky_positions():
+  """A flat-patch spike (tiny scale -> huge normalized target) is capped at
+  loss_clamp; the same batch is unbounded when loss_clamp=None."""
+  B, S, p, Q = 1, 3, 2, 9
+  H = Q + 1  # + mean head
+  o = p  # npt=1
+  torch.manual_seed(0)
+  pred = torch.randn(B, S, o * H)
+  target = torch.randn(B, S, p)
+  # one position gets a near-zero scale -> its normalized target explodes.
+  loc = torch.zeros(B, S, 1)
+  scale = torch.ones(B, S, 1)
+  scale[0, 1, 0] = 1e-5  # flat-patch style tiny scale at position 1
+  common = dict(
+    pred=pred,
+    target=target,
+    loc=loc,
+    scale=scale,
+    prediction_mask=torch.ones(B, S, dtype=torch.bool),
+    observed_mask=torch.ones(B, S, p, dtype=torch.bool),
+    sample_id=torch.ones(B, S, dtype=torch.long),
+  )
+  unbounded = QuantileMTPLoss(shift=False, loss_positions="all", loss_clamp=None)(
+    **common
+  )
+  clamped = QuantileMTPLoss(shift=False, loss_positions="all", loss_clamp=50.0)(
+    **common
+  )
+  assert unbounded > 1e3, f"expected a large spike, got {unbounded}"
+  assert clamped <= 50.0 + 1e-4, f"clamp did not cap the loss: {clamped}"
 
-  # a different scale factor multiplies linearly, and the raw loss is unchanged.
-  model2, batch2 = _pretrain_and_batch(loss_scale=1.0)
-  with torch.no_grad():
-    unscaled = model2.training_step(batch2, 0)
-    preds2, target2, loc2, scale2 = model2(**batch2)
-    raw2 = model2.hparams.loss_func(
-      **model2._loss_inputs(preds2, target2, loc2, scale2, batch2)
-    )
-  torch.testing.assert_close(unscaled, raw2)
+
+def test_loss_clamp_noop_when_below_threshold():
+  """When all positions are well under the clamp, it must not change the loss."""
+  B, S, p, Q = 2, 4, 2, 9
+  H = Q + 1
+  torch.manual_seed(1)
+  common = dict(
+    pred=0.1 * torch.randn(B, S, p * H),
+    target=0.1 * torch.randn(B, S, p),
+    loc=torch.zeros(B, S, 1),
+    scale=torch.ones(B, S, 1),
+    prediction_mask=torch.ones(B, S, dtype=torch.bool),
+    observed_mask=torch.ones(B, S, p, dtype=torch.bool),
+    sample_id=torch.ones(B, S, dtype=torch.long),
+  )
+  a = QuantileMTPLoss(shift=False, loss_positions="all", loss_clamp=None)(**common)
+  b = QuantileMTPLoss(shift=False, loss_positions="all", loss_clamp=50.0)(**common)
+  assert a < 50.0
+  torch.testing.assert_close(a, b)

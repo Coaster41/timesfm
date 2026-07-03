@@ -111,13 +111,11 @@ class TimesFMXPretrain(L.LightningModule):
     val_cpm_pred_p_fixed: Optional[float] = None,
     lr: float = 1e-3,
     weight_decay: float = 1e-2,
-    loss_scale: float = 50.0,
     log_on_step: bool = False,
   ):
     assert (module is not None) or (module_kwargs is not None), (
       "if module is not provided, module_kwargs is required"
     )
-    assert loss_scale > 0, "loss_scale must be positive"
     assert num_warmup_steps <= num_training_steps, (
       f"num_warmup_steps ({num_warmup_steps}) should be <= num_training_steps "
       f"({num_training_steps})."
@@ -178,10 +176,6 @@ class TimesFMXPretrain(L.LightningModule):
   def training_step(self, batch: dict[str, torch.Tensor], batch_idx: int):
     preds, target, loc, scale = self(**batch)
     loss = self.hparams.loss_func(**self._loss_inputs(preds, target, loc, scale, batch))
-    # Log the raw loss (comparable across loss_scale settings / to the val loss);
-    # backprop the scaled loss. loss_scale amplifies the small normalized-target
-    # gradients and lifts them clear of bf16 underflow. NB: gradient_clip_val acts
-    # on the *scaled* gradients, so tune the two together.
     self.log(
       f"train/{self.hparams.loss_func.__class__.__name__}",
       loss,
@@ -193,7 +187,7 @@ class TimesFMXPretrain(L.LightningModule):
       batch_size=self._batch_size(batch),
       rank_zero_only=True,
     )
-    return loss * self.hparams.loss_scale
+    return loss
 
   def validation_step(
     self, batch: dict[str, torch.Tensor], batch_idx: int, dataloader_idx: int = 0
