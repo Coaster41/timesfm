@@ -51,4 +51,13 @@ class ResilientDataset(Dataset):
 
   def __getattr__(self, name):
     # Proxy attributes (dataset_weight, num_ts, ...) to the wrapped dataset.
-    return getattr(self.__dict__["dataset"], name)
+    # Must raise AttributeError (not KeyError) when ``dataset`` is not set yet:
+    # during unpickling in a spawned DataLoader worker, pickle probes for
+    # attributes (``__setstate__`` etc.) *before* ``dataset`` is restored, and
+    # relies on AttributeError to fall back to default state restoration. A
+    # KeyError here instead kills every worker with `KeyError: 'dataset'`.
+    try:
+      dataset = self.__dict__["dataset"]
+    except KeyError as e:
+      raise AttributeError(name) from e
+    return getattr(dataset, name)
