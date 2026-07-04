@@ -19,7 +19,7 @@ cd /srv/disk00/ctadler/timesfm
 #   prediction-window loss, lr 1e-3. Reference curve: train 0.391 (ep0) ->
 #   0.284 (ep10) -> 0.276 (ep20). If this arm tracks it, the architecture
 #   port is sound; if it stalls high, the port is implicated.
-RUN_NAME="timesfmx_ablate_repro_0"
+RUN_NAME="timesfmx_ablate_repro_${RUN_SUFFIX:-0}"
 
 srun echo "Start of ablation ${RUN_NAME}"
 srun python -u -m cli.train \
@@ -43,4 +43,5 @@ srun python -u -m cli.train \
   model.cpm_pred_p_mask_max=0 \
   model.cpm_pred_p_fixed=null \
   model.zscore_filter_prefix_ratio=null \
+  model.loss_func.mean_head=null \
   seed=0

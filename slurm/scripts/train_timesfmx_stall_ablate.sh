@@ -32,7 +32,7 @@ case "$ARM" in
   *) echo "unknown ARM=$ARM" && exit 1 ;;
 esac
 
-RUN_NAME="timesfmx_ablate_${ARM}_0"
+RUN_NAME="timesfmx_ablate_${ARM}_${RUN_SUFFIX:-0}"
 
 srun echo "Start of ablation ${RUN_NAME}"
 srun python -u -m cli.train \
