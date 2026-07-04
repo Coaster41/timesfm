@@ -43,5 +43,5 @@ srun python -u -m cli.train \
   model.cpm_pred_p_mask_max=0 \
   model.cpm_pred_p_fixed=null \
   model.zscore_filter_prefix_ratio=null \
-  model.loss_func.mean_head=null \
+  +model.loss_func.mean_head=null \
   seed=0
