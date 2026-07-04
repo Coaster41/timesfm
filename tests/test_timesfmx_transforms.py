@@ -117,3 +117,30 @@ def test_cpm_fills_are_finite_where_unobserved():
   # if any position is unobserved, its fill is still finite (CausalMean impute)
   if not observed.all():
     assert np.all(np.isfinite(target[~observed]))
+
+
+def test_on_after_backward_zeros_nonfinite_grads():
+  """DDP-safe NaN guard: any non-finite grad zeroes the whole step's grads.
+
+  Regression for the epoch-2 collapse. A non-finite gradient survives
+  norm-based clipping (nan norm -> nan coeff) and corrupts the weights; the
+  guard neutralizes the step instead. (Returning None from training_step to
+  skip the batch is unsupported under DDP, which is what this replaces.)
+  """
+  m = _pretrain()
+  ps = [p for p in m.parameters() if p.requires_grad]
+
+  # Healthy grads with two poisoned entries -> everything zeroed, all finite.
+  for p in ps:
+    p.grad = torch.ones_like(p)
+  ps[0].grad.view(-1)[0] = float("nan")
+  ps[min(3, len(ps) - 1)].grad.view(-1)[0] = float("inf")
+  m.on_after_backward()
+  assert all(torch.isfinite(p.grad).all() for p in ps)
+  assert all((p.grad == 0).all() for p in ps)
+
+  # All-finite grads must be left untouched (no needless zeroing).
+  for p in ps:
+    p.grad = torch.ones_like(p)
+  m.on_after_backward()
+  assert all((p.grad == 1).all() for p in ps)

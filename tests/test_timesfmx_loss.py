@@ -252,3 +252,40 @@ def test_loss_clamp_noop_when_below_threshold():
   b = QuantileMTPLoss(shift=False, loss_positions="all", loss_clamp=50.0)(**common)
   assert a < 50.0
   torch.testing.assert_close(a, b)
+
+
+def test_masked_nonfinite_target_stays_finite():
+  """A non-finite target at a MASKED-OUT position must not NaN the loss.
+
+  Regression for the epoch-2 collapse: `loss * mask` computes nan * 0 == nan
+  (loss_clamp does NOT strip nan), poisoning the batch scalar and, via
+  backward, permanently corrupting the weights. Here position 1's target is
+  nan/inf but unobserved, so it must contribute nothing and the loss must
+  equal the same batch without the bad position.
+  """
+  for bad in (float("nan"), float("inf"), float("-inf")):
+    # S=2, p=1, npt=1, shift=False. Pos 0 valid+observed+predicted; pos 1 has a
+    # bad target but observed_mask=False -> masked out of the loss.
+    pred = torch.tensor([[[3.0, 3.0], [3.0, 3.0]]])  # o=1, H=2 (mean+q0.5)
+    target = torch.tensor([[[2.0], [bad]]])
+    loc, scale = _ls(target)
+    common = dict(
+      pred=pred,
+      target=target,
+      loc=loc,
+      scale=scale,
+      prediction_mask=torch.ones(1, 2, dtype=torch.bool),
+      observed_mask=torch.tensor([[[True], [False]]]),
+      sample_id=torch.ones(1, 2, dtype=torch.long),
+    )
+    loss_fn = QuantileMTPLoss(
+      quantile_levels=(0.5,), predict_mean=True, shift=False, mean_head="mae"
+    )
+    out = loss_fn(**common)
+    assert torch.isfinite(out), bad
+
+    # Reference: replace the bad target with an ordinary value -> same result,
+    # because the position is masked either way.
+    ref_target = torch.tensor([[[2.0], [7.0]]])
+    ref = loss_fn(**{**common, "target": ref_target})
+    torch.testing.assert_close(out, ref)

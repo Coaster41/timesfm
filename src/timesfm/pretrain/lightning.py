@@ -176,9 +176,20 @@ class TimesFMXPretrain(L.LightningModule):
   def training_step(self, batch: dict[str, torch.Tensor], batch_idx: int):
     preds, target, loc, scale = self(**batch)
     loss = self.hparams.loss_func(**self._loss_inputs(preds, target, loc, scale, batch))
+    if not torch.isfinite(loss):
+      # A non-finite loss here comes from a valid (unmasked) position -- e.g. a
+      # bf16 overflow in the forward when a floored min_scale turns a near-constant
+      # patch into a huge normalized spike. We can't skip the batch (returning None
+      # is unsupported under DDP), so we let backward run and neutralize the bad
+      # gradients in on_after_backward. Log a finite value so the epoch metric and
+      # prog bar stay readable.
+      warnings.warn(
+        f"Non-finite train loss ({loss.item()}) at batch {batch_idx}; "
+        "this step's gradients will be zeroed in on_after_backward."
+      )
     self.log(
       f"train/{self.hparams.loss_func.__class__.__name__}",
-      loss,
+      torch.nan_to_num(loss.detach()),
       on_step=self.hparams.log_on_step,
       on_epoch=True,
       prog_bar=True,
@@ -188,6 +199,27 @@ class TimesFMXPretrain(L.LightningModule):
       rank_zero_only=True,
     )
     return loss
+
+  def on_after_backward(self):
+    # DDP-safe NaN guard (last line of defense). Gradients are already
+    # all-reduced by the time this hook runs, so every rank sees identical
+    # grads and makes the identical decision below (no desync). If ANY gradient
+    # is non-finite, zero the whole step's gradients so the optimizer update
+    # becomes a no-op instead of corrupting the weights. Norm-based gradient
+    # clipping cannot rescue this (nan norm -> nan clip coeff -> nan grads).
+    has_bad = False
+    for p in self.parameters():
+      if p.grad is not None and not torch.isfinite(p.grad).all():
+        has_bad = True
+        break
+    if has_bad:
+      warnings.warn(
+        "Non-finite gradient detected; zeroing this step's gradients to "
+        "protect the weights."
+      )
+      for p in self.parameters():
+        if p.grad is not None:
+          p.grad.zero_()
 
   def validation_step(
     self, batch: dict[str, torch.Tensor], batch_idx: int, dataloader_idx: int = 0

@@ -149,7 +149,13 @@ class QuantileMTPLoss(nn.Module):
     if self.loss_clamp is not None:
       loss = loss.clamp(max=self.loss_clamp)
 
-    total = (loss * mask).sum()
+    # NaN-safe masked mean: zero the loss at masked-out positions BEFORE the
+    # multiply. `loss * mask` would compute nan * 0 == nan for any non-finite
+    # position (which loss_clamp does NOT strip), poisoning the batch scalar
+    # and, via backward, permanently corrupting the weights.
+    mask_bool = mask > 0
+    loss = torch.where(mask_bool, loss, torch.zeros_like(loss))
+    total = loss.sum()
     denom = mask.sum().clamp(min=1.0)
     return total / denom
 

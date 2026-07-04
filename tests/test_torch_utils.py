@@ -116,6 +116,25 @@ class TestUpdateRunningStats:
     expected_sigma = np.std([10.0, 20.0], ddof=0)
     assert new_sigma.item() == pytest.approx(expected_sigma, abs=1e-5)
 
+  def test_masked_nonfinite_does_not_poison_stats(self):
+    """A non-finite value at a MASKED position must be ignored, not NaN the row.
+
+    Regression for the epoch-2 training collapse: a masked nan/inf used to
+    survive `x * is_legit` (nan/inf * 0 == nan) and propagate through
+    mu/sigma, silently NaN-ing the whole row's normalization for good.
+    """
+    for bad in (float("nan"), float("inf"), float("-inf")):
+      x = torch.tensor([[bad, 10.0, 20.0]])
+      mask = torch.tensor([[True, False, False]])  # bad value is masked out
+      z = torch.zeros(1)
+      (new_n, new_mu, new_sigma), _ = update_running_stats(z, z, z, x, mask)
+
+      assert torch.isfinite(new_mu).all(), bad
+      assert torch.isfinite(new_sigma).all(), bad
+      # Identical to the same batch with the bad value replaced by anything.
+      assert new_n.item() == pytest.approx(2.0)
+      assert new_mu.item() == pytest.approx(15.0, abs=1e-5)
+
   def test_all_masked_yields_zero_stats(self):
     """When every element is masked, the function must return zeros
     rather than NaN or raise an error.

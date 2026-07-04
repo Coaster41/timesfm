@@ -42,6 +42,10 @@ def update_running_stats(
 ]:
   """Updates the running stats."""
   is_legit = torch.logical_not(mask)
+  # Zero out masked entries BEFORE any arithmetic. A non-finite value at a
+  # masked position would otherwise poison the sum (nan/inf * 0 == nan) and
+  # propagate to mu/sigma, silently NaN-ing the whole row's normalization.
+  x = torch.where(is_legit, x, torch.zeros_like(x))
   inc_n = torch.sum(is_legit.to(x.dtype), dim=-1)
 
   inc_mu_numerator = torch.sum(x * is_legit, dim=-1)
