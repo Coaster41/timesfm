@@ -28,7 +28,15 @@ class RMSNorm(nn.Module):
       epsilon: float = 1e-6,
   ):
     super().__init__()
-    self.scale = nn.Parameter(torch.zeros(num_features))
+    # ones init, NOT zeros: the forward multiplies `normed * scale` directly
+    # (official-checkpoint convention, which stores ~1.x values), so a zeros
+    # init makes every norm output exactly 0 at from-scratch init. That
+    # freezes q/k (and both residual-branch gates) at an exact saddle point --
+    # grad(scale_q) ~ k = 0 and vice versa -- so the whole transformer trains
+    # as the identity function forever (verified: all 66 scales still 0.0
+    # after 56k steps in timesfmx_baseline_4). Checkpoint loading overwrites
+    # this init, so warm-start behavior is unchanged.
+    self.scale = nn.Parameter(torch.ones(num_features))
     self.num_features = num_features
     self.epsilon = epsilon
 

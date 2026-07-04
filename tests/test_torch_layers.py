@@ -157,18 +157,24 @@ class TestRMSNorm:
     out = norm(x)
     assert out.shape == x.shape
 
-  def test_zero_scale_produces_zeros(self):
-    """With default scale (initialized to zeros), output must be all zeros.
+  def test_default_init_is_not_zero(self):
+    """Default scale must init to ONES so a fresh model actually normalizes.
 
-    This is a critical initialization property: at init, each transformer
-    layer's post-norm effectively passes through zeros, relying on the
-    residual connection to carry signal.
+    Regression test for the from-scratch training bug: zeros-init made every
+    norm output exactly 0, pinning query_ln/key_ln (and both residual-branch
+    gates) at an exact zero-gradient saddle point, so the whole transformer
+    trained as the identity function (timesfmx_baseline_4: all 66 scales
+    still 0.0 after 56k steps). Checkpoint loading overwrites the init, so
+    warm-start behavior is unaffected.
     """
     norm = RMSNorm(num_features=8)
-    # scale is initialized to zeros by default.
+    torch.testing.assert_close(norm.scale, torch.ones_like(norm.scale))
     x = torch.randn(4, 8)
     out = norm(x)
-    torch.testing.assert_close(out, torch.zeros_like(out))
+    assert out.abs().sum() > 0
+    # ones-scale == plain RMS normalization
+    rms = x.square().mean(-1, keepdim=True).add(norm.epsilon).rsqrt()
+    torch.testing.assert_close(out, x * rms)
 
   def test_unit_scale_preserves_rms_magnitude(self):
     """With scale = 1, output should have approximately unit RMS along
