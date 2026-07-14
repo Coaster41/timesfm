@@ -15,6 +15,9 @@ cd /srv/disk00/ctadler/timesfm
 # 6-GPU DDP via srun (devices=auto per task, the proven markov-2 pattern).
 # loss_scale defaults to 50 (backprop only; logged loss is raw). wandb logs online
 # to project "timesfmx" as run "timesfmx_baseline_0".
+# 50 epochs: baseline_5 saturated downstream by ~ep44 (GIFT-Eval WQL ep44
+# 0.1186 vs ep96 0.1202); num_training_steps follows max_epochs so the LR
+# schedule anneals fully within the 50.
 RUN_NAME="${RUN_NAME:-timesfmx_baseline_2}"
 
 srun echo "Start of training ${RUN_NAME}"
@@ -24,6 +27,7 @@ srun python -u -m cli.train \
   model=timesfmx_baseline \
   data=gift_eval_pretrain_moirai2 \
   val_data=gift_eval_test \
+  trainer.max_epochs=50 \
   train_dataloader.batch_size=256 \
   val_dataloader.batch_size=256 \
   train_dataloader.num_workers=4 \

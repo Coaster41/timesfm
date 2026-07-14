@@ -12,6 +12,7 @@ seed: 0
 tf32: true
 compile: false  # set to mode: default, reduce-overhead, max-autotune
 ckpt_path: null  # set to "last" to resume training
+warm_start_hf: null  # HF checkpoint dir to warm-start weights from (fresh optimizer/schedule)
 trainer:
   _target_: lightning.Trainer
   accelerator: auto

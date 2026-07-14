@@ -145,6 +145,17 @@ def main(cfg: DictConfig):
 
   model: L.LightningModule = instantiate(cfg.model, _convert_="all")
 
+  # Warm start weights from an HF checkpoint while keeping optimizer/LR schedule
+  # fresh (unlike ckpt_path, which restores epoch/step state and would resume an
+  # already-annealed schedule). Used for the Track A synthetic fine-tune probe.
+  if cfg.get("warm_start_hf"):
+    from timesfm.pretrain import TimesFMXModule
+
+    pretrained = TimesFMXModule.from_pretrained(cfg.warm_start_hf)
+    model.module.load_state_dict(pretrained.state_dict())
+    del pretrained
+    print(f"Warm-started module weights from {cfg.warm_start_hf}")
+
   if "collate_fn" not in cfg.train_dataloader:
     model.seq_fields = model.seq_fields + ("sample_id",)
 
